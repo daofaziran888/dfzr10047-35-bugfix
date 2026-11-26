@@ -1,6 +1,7 @@
 """结果投递领域服务：将通过契约的输出结果送达目标位置并记录投递回执，产出投递记录数据集。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from app.services.base import BaseModuleService
@@ -174,3 +175,35 @@ class ResultDeliverService(BaseModuleService):
             text = str(row.get("投递行数") or "0")
             totals[path] = totals.get(path, 0) + (int(text) if text.isdigit() else 0)
         return totals
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        """页面动作必须经过工作流的回执绑定与查收核对：
+
+        - 「确认送达」只能确认依据合格回执创建、且绑定实际产物轮次的申请；
+          写入结果未知时拒绝直接确认，先走查收入口；
+        - 「启动投递」对写入未知的申请同样拦截，避免从失效预览直接重发；
+        - 非工作流登记的历史台账行沿用通用动作流转。
+        """
+        from app.services.delivery_workflow import delivery_workflow as workflow
+
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        deliver_no = str(entry.get("投递记录编号") or "")
+        req = workflow.get_request(deliver_no)
+        if req is None:
+            return super().run_action(entry_id, action)
+
+        now = datetime.now().isoformat(timespec="seconds")
+        if action in ("启动投递", "确认送达"):
+            if req.write_unknown or req.status == "写入未知":
+                return None, (
+                    f"投递记录 {deliver_no} 目标写入结果未知，"
+                    "请先通过查收入口核对是否已实际送达，禁止从失效预览直接重发"
+                )
+            ok, msg, refreshed = workflow.send_delivery(deliver_no, now)
+            if not ok:
+                return None, msg
+            ledger = self._find(deliver_no)
+            return dict(ledger), msg
+        return super().run_action(entry_id, action)

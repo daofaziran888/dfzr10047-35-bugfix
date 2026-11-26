@@ -86,6 +86,11 @@
       </form>
     </div>
 
+    <DeliveryWorkflowPanel
+      v-if="meta.key === 'output_contract' || meta.key === 'result_deliver'"
+      :contract-no="workflowContractNo"
+    />
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -103,6 +108,7 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import DeliveryWorkflowPanel from '@/views/DeliveryWorkflowPanel.vue'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -129,6 +135,14 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+
+// 投递确认面板默认取列表首行的契约编号，可在面板内改写。
+const workflowContractNo = computed(() => {
+  if (meta.key === 'output_contract') {
+    return String(rows.value[0]?.['契约编号'] ?? 'OC-001')
+  }
+  return String(rows.value[0]?.['关联契约'] ?? 'OC-001')
+})
 
 function resetFilters() {
   filters.value = {}

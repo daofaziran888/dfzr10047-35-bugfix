@@ -1,6 +1,7 @@
 """输出契约领域服务：校验解析结果是否满足列集约定与行数下限，产出契约条目数据集。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from app.services.base import BaseModuleService
@@ -137,6 +138,44 @@ class OutputContractService(BaseModuleService):
         if contract.get("status") == "已通过":
             return True, ["契约已通过，保留原校验结论不重复校验"], dict(contract)
         return self.validate_batch(contract_no, actual_columns, actual_rows, check_time)
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        """页面动作不得绕过实际产物回执：
+
+        - 「启动校验」若已登记实际解析产物，必须对最新产物签发实际列回执，
+          不能只按约定列把状态改成校验中/通过；
+        - 「确认通过」在存在回执记录时，必须有一张通过的实际列回执才放行。
+        """
+        from app.services.delivery_workflow import delivery_workflow as workflow
+
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        contract_no = str(entry.get("契约编号") or "")
+        artifacts = workflow.list_artifacts(contract_no)
+
+        if action == "启动校验" and artifacts:
+            latest = artifacts[-1]
+            check_time = datetime.now().isoformat(timespec="seconds")
+            passed, msg, receipt = workflow.validate_artifact(
+                latest.artifact_id, check_time)
+            refreshed = self._find(contract_no)
+            return dict(refreshed), msg
+
+        if action == "确认通过" and artifacts:
+            latest = artifacts[-1]
+            receipt = workflow.receipt_for_artifact(latest.artifact_id)
+            if receipt is None:
+                return None, (
+                    f"契约 {contract_no} 尚未对实际产物轮次 R{latest.round_no} "
+                    "签发校验回执，不得确认通过"
+                )
+            if not receipt.passed:
+                return None, (
+                    f"实际产物轮次 R{latest.round_no} 回执未通过："
+                    + ";".join(receipt.failures)
+                )
+        return super().run_action(entry_id, action)
 
     def pass_ratio(self) -> float:
         """契约通过率：已通过 / 全部契约条目。"""

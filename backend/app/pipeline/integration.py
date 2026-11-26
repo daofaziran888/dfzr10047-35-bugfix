@@ -147,8 +147,16 @@ class ParsePipelineOrchestrator:
                                     contract_columns, contract_columns,
                                     mandatory, min_rows)
         blocked_by_quarantine = self.quarantine.get_unreviewed_count(batch_id) > 0
+        # 校验必须基于实际解析产物的列与行数，而非契约约定列：
+        # 只含 id 的候选实际列里缺 country 等约定列，必须在此被判缺列拒发。
+        actual_columns = sorted({
+            key
+            for offset, raw in enumerate(raw_lines)
+            if offset < success_rows + quarantined
+            for key in raw.keys()
+        }) if raw_lines else []
         passed, check = self.contract.validate(
-            contract_id, contract_columns, success_rows, deliver_time,
+            contract_id, actual_columns, success_rows, deliver_time,
             has_unreviewed_quarantine=blocked_by_quarantine)
         _append_row("output_contract", {
             "契约编号": contract_id, "关联批次": f"PB-{batch_id}",
@@ -157,6 +165,11 @@ class ParsePipelineOrchestrator:
             "必填列": ",".join(mandatory), "行数下限": str(min_rows),
             "契约校验结论": "通过" if passed else ";".join(check.failures),
             "校验时间": deliver_time,
+            "实际列集合": ",".join(check.actual_columns),
+            "实际行数": str(check.actual_rows),
+            "缺少列": ",".join(
+                sorted(set(contract_columns) - set(check.actual_columns))),
+            "校验产物轮次": "1",
         }, status="已通过" if passed else "未通过",
             pending=not passed, abnormal=not passed)
         self._log(link, "output_contract", "passed" if passed else "blocked")
@@ -503,8 +516,13 @@ class ParsePipelineOrchestrator:
         self.contract.register_rule(contract_id, batch_id, contract_columns,
                                     contract_columns, mandatory, min_rows)
         blocked, block_msg = self.review.is_batch_blocked_by_review(batch_id)
+        # 同样按实际解析产物的列校验，而非约定列。
+        actual_columns = sorted({
+            key for row in parsed_rows for key in row
+            if not str(key).startswith("__")
+        })
         passed, check = self.contract.validate(
-            contract_id, contract_columns, len(parsed_rows), review_time,
+            contract_id, actual_columns, len(parsed_rows), review_time,
             has_unreviewed_quarantine=blocked)
         self._log(link, "output_contract",
                   "blocked-by-review" if blocked else
